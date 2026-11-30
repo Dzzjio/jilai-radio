@@ -43,6 +43,8 @@ export interface LoopSource {
 export interface AudioGraph {
   setGain(value: number): void;
   resume(): Promise<void> | void;
+  /** False while the browser holds the context suspended (no user gesture yet): output is silent. */
+  running?(): boolean;
 }
 
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
@@ -104,6 +106,22 @@ export function createAudioController(deps: AudioControllerDeps) {
   let fileLoaded = false;
   /** A position to jump to once the file's length is known. */
   let pendingSeek: number | null = null;
+  /** An autoplay attempt waiting for the browser's answer. */
+  let autoplayPending: { promise: Promise<boolean>; resolve: (started: boolean) => void } | null = null;
+
+  function settleAutoplay(started: boolean) {
+    const a = autoplayPending;
+    autoplayPending = null;
+    a?.resolve(started);
+  }
+
+  /** The browser won't let sound start yet: stop, and let go of the file so the next play starts where the radio is then. */
+  function autoplayBlocked() {
+    wantPlaying = false;
+    releaseStream();
+    set({ status: "stopped" });
+    settleAutoplay(false);
+  }
 
   const set = (patch: Partial<AudioState>) => {
     const next = { ...state, ...patch };
@@ -206,18 +224,28 @@ export function createAudioController(deps: AudioControllerDeps) {
       el.src = `${deps.streamUrl}${sep}t=${now()}`;
     }
     void graph?.resume();
-    el.play().catch((err: unknown) => {
-      if (!wantPlaying) return;
-      // Autoplay policy: the browser wants a user gesture. Not an error.
-      if (err instanceof Error && err.name === "NotAllowedError") {
-        wantPlaying = false;
-        set({ status: "stopped" });
-        return;
-      }
-      // AbortError happens when pause() interrupts play(); ignore it.
-      if (err instanceof Error && err.name === "AbortError") return;
-      scheduleRetry();
-    });
+    el.play().then(
+      () => {
+        if (!autoplayPending) return;
+        if (!wantPlaying) settleAutoplay(false);
+        // Without a gesture the Web Audio graph can stay suspended: the element would "play" in silence.
+        else if (graph?.running && !graph.running()) autoplayBlocked();
+        else settleAutoplay(true);
+      },
+      (err: unknown) => {
+        if (!wantPlaying) return settleAutoplay(false);
+        // Autoplay policy: the browser wants a user gesture. Not an error.
+        if (err instanceof Error && err.name === "NotAllowedError") {
+          if (autoplayPending) return autoplayBlocked();
+          wantPlaying = false;
+          set({ status: "stopped" });
+          return;
+        }
+        // AbortError happens when pause() interrupts play(); ignore it.
+        if (err instanceof Error && err.name === "AbortError") return;
+        scheduleRetry();
+      },
+    );
   }
 
   function scheduleRetry() {
@@ -226,6 +254,7 @@ export function createAudioController(deps: AudioControllerDeps) {
       wantPlaying = false;
       releaseStream();
       set({ status: "error" });
+      settleAutoplay(false);
       return;
     }
     set({ status: "loading" });
@@ -251,13 +280,34 @@ export function createAudioController(deps: AudioControllerDeps) {
       return () => subscribers.delete(fn);
     },
     play() {
-      if (wantPlaying) return;
+      if (wantPlaying) {
+        // A gesture while an autoplay attempt is pending: wake Web Audio now, the listener takes over.
+        if (autoplayPending) {
+          void graph?.resume();
+          settleAutoplay(true);
+        }
+        return;
+      }
       wantPlaying = true;
       retries = 0;
       set({ status: "loading" });
       startStream();
     },
+    /**
+     * Tries to start on page load, without a user gesture. Resolves false when the browser blocks
+     * it (most do until the visitor clicks or taps): then it's stopped, ready for a normal play().
+     */
+    autoplay(): Promise<boolean> {
+      if (autoplayPending) return autoplayPending.promise;
+      if (wantPlaying) return Promise.resolve(true);
+      let resolve!: (started: boolean) => void;
+      const promise = new Promise<boolean>((r) => (resolve = r));
+      autoplayPending = { promise, resolve };
+      controller.play();
+      return promise;
+    },
     pause() {
+      settleAutoplay(false);
       wantPlaying = false;
       if (retryTimer !== null) clearTimer(retryTimer);
       retryTimer = null;

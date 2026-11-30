@@ -4,6 +4,7 @@ import { useEffect, useRef, type CSSProperties, type KeyboardEvent, type Pointer
 import { type ResolvedBackground } from "@/lib/appearance";
 import { config } from "@/lib/config";
 import { formatRemaining, loopPosition, STREAM_DELAY_MS } from "@/lib/loop-progress";
+import type { AudioController } from "@/lib/audio-controller";
 import { useAudio, useLive } from "@/lib/radio-client";
 import { site } from "@/lib/site";
 import { useMediaSession } from "@/lib/use-media-session";
@@ -66,6 +67,54 @@ function BgVideo({ src, poster, style }: { src: string; poster: string | null; s
   );
 }
 
+/** Keys that move around the page rather than "do" something; they don't start the sound. */
+const NAV_KEYS = new Set(["Tab", "Escape", "Shift", "Control", "Alt", "Meta"]);
+
+/**
+ * The radio starts by itself. Most browsers refuse sound until the visitor interacts with the page,
+ * so if the first try is blocked, the first click, tap or key press anywhere starts it.
+ * Returns a ref that is true while it waits for that interaction.
+ */
+function useAutoplay(controller: AudioController | null, ready: boolean) {
+  const waitingRef = useRef(false);
+  useEffect(() => {
+    if (!controller || !ready) return;
+    let cancelled = false;
+    let disarm = () => {};
+    const arm = () => {
+      waitingRef.current = true;
+      const start = (e: Event) => {
+        if (e instanceof KeyboardEvent && NAV_KEYS.has(e.key)) return;
+        // not a gesture the browser accepts (e.g. the end of a scroll on a phone): keep waiting
+        if (navigator.userActivation && !navigator.userActivation.isActive) return;
+        disarm();
+        // the play button starts it by itself; starting here too would toggle it straight off
+        if (e.target instanceof Element && e.target.closest("[data-play]")) return;
+        controller.play();
+      };
+      const unsubscribe = controller.subscribe(() => {
+        if (controller.getState().status !== "stopped") disarm();
+      });
+      // capture phase: runs before the page's own handlers, so the order is always the same
+      const events = ["click", "keydown", "touchend"] as const;
+      for (const type of events) document.addEventListener(type, start, true);
+      disarm = () => {
+        waitingRef.current = false;
+        unsubscribe();
+        for (const type of events) document.removeEventListener(type, start, true);
+      };
+    };
+    void controller.autoplay().then((started) => {
+      if (!started && !cancelled && controller.getState().status === "stopped") arm();
+    });
+    return () => {
+      cancelled = true;
+      disarm();
+    };
+  }, [controller, ready]);
+  return waitingRef;
+}
+
 /** What the bar shows right now: how far (0..1), the time left, and the length for the slider. */
 interface Shown {
   p: number;
@@ -120,6 +169,9 @@ export function NowPlayingBar({ title }: { title: string | null }) {
     );
   }, [controller, loopUrl]);
 
+  // After the loop is handed over (effects run in order), so it starts on the right source.
+  const waitingRef = useAutoplay(controller, np !== null);
+
   /** Where the radio (or the loaded file) is right now, ignoring any freeze or drag. */
   const radioNow = (): Shown | null => {
     const n = npRef.current;
@@ -140,7 +192,8 @@ export function NowPlayingBar({ title }: { title: string | null }) {
 
   const compute = (): Shown | null => {
     const st = statusRef.current;
-    const stopped = st !== "playing" && st !== "loading";
+    // waiting for the visitor's first click: the radio is "on", so the bar keeps moving
+    const stopped = st !== "playing" && st !== "loading" && !waitingRef.current;
     let shown: Shown | null;
     if (controller?.position()) {
       // a loaded file moves only while it plays
@@ -252,6 +305,7 @@ export function NowPlayingBar({ title }: { title: string | null }) {
         <button
           type="button"
           className={s.play}
+          data-play
           onClick={() => controller?.toggle()}
           aria-pressed={active}
           aria-busy={status === "loading"}

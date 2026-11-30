@@ -237,6 +237,65 @@ describe("loop file mode", () => {
     expect(el.currentTime).toBe(300);
   });
 
+  describe("autoplay (no user gesture yet)", () => {
+    const blocked = () => Promise.reject(Object.assign(new Error("blocked"), { name: "NotAllowedError" }));
+
+    it("starts the loop where the radio is when the browser allows it", async () => {
+      const { el, ctrl } = setup();
+      ctrl.useLoop(loopSrc(125));
+      const started = ctrl.autoplay();
+      expect(el.src).toBe("https://api.example.com/loop/7.mp3");
+      expect(await started).toBe(true);
+    });
+
+    it("when blocked: stopped, nothing held, and the next play starts where the radio is then", async () => {
+      let at = 125;
+      const { el, ctrl } = setup();
+      ctrl.useLoop({ url: "https://api.example.com/loop/7.mp3", startAt: () => at });
+      el.playResult = blocked;
+      expect(await ctrl.autoplay()).toBe(false);
+      expect(ctrl.getState().status).toBe("stopped");
+      expect(el.src).toBe("");
+      expect(ctrl.position()).toBeNull();
+      at = 190;
+      el.playResult = () => Promise.resolve();
+      ctrl.play();
+      loaded(el);
+      expect(el.currentTime).toBe(190);
+    });
+
+    it("counts as blocked when Web Audio stays suspended (it would play silently)", async () => {
+      const g = Object.assign(fakeGraph(), { state: "suspended", running: () => g.state === "running" });
+      const { el, ctrl } = setup({ connectGraph: (() => g) as never });
+      ctrl.useLoop(loopSrc());
+      expect(await ctrl.autoplay()).toBe(false);
+      expect(ctrl.getState().status).toBe("stopped");
+      expect(el.src).toBe("");
+      // a gesture later resumes the graph inside play()
+      g.state = "running";
+      ctrl.play();
+      expect(g.resumes).toBe(2);
+    });
+
+    it("a second call while one is pending gets the same answer", async () => {
+      const { el, ctrl } = setup();
+      ctrl.useLoop(loopSrc());
+      el.playResult = blocked;
+      const [a, b] = await Promise.all([ctrl.autoplay(), ctrl.autoplay()]);
+      expect([a, b]).toEqual([false, false]);
+      expect(el.played).toHaveLength(1);
+    });
+
+    it("a pause before the browser answers wins", async () => {
+      const { ctrl } = setup();
+      ctrl.useLoop(loopSrc());
+      const started = ctrl.autoplay();
+      ctrl.pause();
+      expect(await started).toBe(false);
+      expect(ctrl.getState().status).toBe("stopped");
+    });
+  });
+
   it("seek jumps, and starts playing when stopped", () => {
     const { el, ctrl } = setup();
     ctrl.useLoop(loopSrc());

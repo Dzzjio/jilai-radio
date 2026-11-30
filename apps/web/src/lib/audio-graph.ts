@@ -40,6 +40,9 @@ export function createWebAudioGraph() {
         resume() {
           return c.state === "suspended" ? c.resume() : undefined;
         },
+        running() {
+          return c.state === "running";
+        },
       };
     },
 
