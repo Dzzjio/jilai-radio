@@ -109,6 +109,16 @@ export const adminApi = {
   tracks: () => request<{ items: AdminTrack[] }>("GET", "/admin/tracks").then((r) => r.items),
   updateTrack: (id: number, patch: Partial<Pick<AdminTrack, "title" | "artist" | "album">>) => request<AdminTrack>("PATCH", `/admin/tracks/${id}`, patch),
   deleteTrack: (id: number) => request<void>("DELETE", `/admin/tracks/${id}`),
+  /** The track's MP3. Fetched (a plain link can't send the session token), then saved by the caller. */
+  trackFile: async (id: number): Promise<Blob> => {
+    const token = tokenStore.get();
+    const res = await fetch(`${config.apiUrl}/admin/tracks/${id}/file`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new AdminError(data.error ?? `Download failed (${res.status})`, res.status);
+    }
+    return res.blob();
+  },
   setRepeat: (trackId: number | null) => request<{ onRepeat: AdminTrack | null }>("PUT", "/admin/repeat", { trackId }),
   scan: () => request<{ added: number; updated: number; skipped: string[] }>("POST", "/admin/tracks/scan"),
   playlists: () => request<{ items: AdminPlaylist[] }>("GET", "/admin/playlists").then((r) => r.items),

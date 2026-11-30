@@ -140,6 +140,19 @@ describe("track edit, delete, scan", () => {
     expect((await ctx.app.inject({ method: "DELETE", url: `/admin/tracks/${t.id}`, headers: auth() })).statusCode).toBe(404);
   });
 
+  it("downloads a track's MP3 as an attachment, signed in only", async () => {
+    const t = (await upload("night-set.mp3")).json();
+    const res = await ctx.app.inject({ url: `/admin/tracks/${t.id}/file`, headers: auth() });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["content-type"]).toBe("audio/mpeg");
+    expect(res.headers["content-disposition"]).toBe(`attachment; filename="${t.filename}"; filename*=UTF-8''${t.filename}`);
+    expect(res.rawPayload.equals(readFileSync(path.join(musicDir, t.filename)))).toBe(true);
+    expect((await ctx.app.inject({ url: `/admin/tracks/${t.id}/file` })).statusCode).toBe(401);
+    expect((await ctx.app.inject({ url: `/admin/tracks/${t.id + 1}/file`, headers: auth() })).statusCode).toBe(404);
+    rmSync(path.join(musicDir, t.filename));
+    expect((await ctx.app.inject({ url: `/admin/tracks/${t.id}/file`, headers: auth() })).statusCode).toBe(404);
+  });
+
   it("scan registers MP3s copied in by hand and skips junk", async () => {
     execFileSync("cp", [path.join(fixtures, "untagged.mp3"), path.join(musicDir, "by-hand.mp3")]);
     writeFileSync(path.join(musicDir, "broken.mp3"), "nope");

@@ -155,6 +155,25 @@ export const adminRoutes: FastifyPluginAsync<AdminOptions> = async (app, opts) =
     return row;
   });
 
+  /** The track's MP3 as a download, so a recorded show can be kept off the server too. */
+  app.get("/tracks/:id/file", async (req, reply) => {
+    const id = idParam.safeParse(req.params);
+    if (!id.success) return badRequest(reply, id.error);
+    const [row] = await app.db.select({ filename: tracks.filename }).from(tracks).where(eq(tracks.id, id.data.id));
+    if (!row) return reply.code(404).send({ error: "Track not found." });
+    try {
+      await stat(safeJoin(opts.musicDir, row.filename));
+    } catch {
+      return reply.code(404).send({ error: "The file is missing from the music folder." });
+    }
+    // Plain ASCII name for old browsers, the exact name (any characters) for the rest.
+    const ascii = row.filename.replace(/[^\x20-\x7e]|["\\]/g, "_");
+    return reply
+      .header("Cache-Control", "no-store")
+      .header("Content-Disposition", `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(row.filename)}`)
+      .sendFile(row.filename, opts.musicDir);
+  });
+
   app.delete("/tracks/:id", async (req, reply) => {
     const id = idParam.safeParse(req.params);
     if (!id.success) return badRequest(reply, id.error);

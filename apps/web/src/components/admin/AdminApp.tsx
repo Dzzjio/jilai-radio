@@ -505,6 +505,7 @@ function Tracks({ tracks, reload, onError }: { tracks: AdminTrack[] | null; relo
   const [editing, setEditing] = useState<number | null>(null);
   const [draft, setDraft] = useState({ title: "", artist: "", album: "" });
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
+  const [downloading, setDownloading] = useState<Set<number>>(new Set());
   const [status, setStatus] = useState("");
 
   const total = (tracks ?? []).reduce((sum, t) => sum + (t.durationSec ?? 0), 0);
@@ -528,6 +529,32 @@ function Tracks({ tracks, reload, onError }: { tracks: AdminTrack[] | null; relo
       await reload();
     } catch (err) {
       onError(err);
+    }
+  }
+
+  async function download(t: AdminTrack) {
+    setDownloading((d) => new Set(d).add(t.id));
+    setStatus(`Downloading ${t.title}…`);
+    try {
+      const blob = await adminApi.trackFile(t.id);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = t.filename;
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      setStatus(`Saved ${t.filename} to your downloads.`);
+    } catch (err) {
+      setStatus("");
+      onError(err);
+    } finally {
+      setDownloading((d) => {
+        const next = new Set(d);
+        next.delete(t.id);
+        return next;
+      });
     }
   }
 
@@ -659,6 +686,16 @@ function Tracks({ tracks, reload, onError }: { tracks: AdminTrack[] | null; relo
                               }}
                             >
                               EDIT
+                            </button>
+                            <button
+                              type="button"
+                              className={`${s.btn} ${s.small}`}
+                              onClick={() => void download(t)}
+                              disabled={!t.onDisk || downloading.has(t.id)}
+                              aria-busy={downloading.has(t.id)}
+                              aria-label={`Download ${t.title}`}
+                            >
+                              {downloading.has(t.id) ? "DOWNLOADING…" : "DOWNLOAD"}
                             </button>
                             <button type="button" className={`${s.btn} ${s.small}`} onClick={() => setConfirmDelete(t.id)} aria-label={`Delete ${t.title}`}>
                               DELETE
